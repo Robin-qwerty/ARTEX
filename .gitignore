@@ -80,3 +80,7 @@ benchmark-results/
 
 # ignore local docker compose override
 /docker-compose.override.yml
+
+# local build log + operator Ollama model aliases (environment-specific)
+.build.log
+/Modelfile.artex*

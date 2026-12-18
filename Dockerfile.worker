@@ -30,6 +30,97 @@ RUN set -eux; \
     find /tmp/ffuf/x -type f -name ffuf -exec install -m 0755 {} /out/ffuf \; ; \
     [ -x /out/ffuf ] || { echo "ffuf not found in ${asset}" >&2; exit 1; }; \
     rm -rf /tmp/ffuf
+# nuclei + httpx (ProjectDiscovery) and the pinned, baked nuclei-templates set, so
+# the nuclei-scan skill runs in-sandbox. Keep versions/checksums in sync with Dockerfile.
+ARG NUCLEI_VERSION=v3.11.1
+ARG NUCLEI_SHA256_AMD64=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
+ARG NUCLEI_SHA256_ARM64=8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07
+ARG HTTPX_VERSION=v1.12.0
+ARG HTTPX_SHA256_AMD64=9d8439e8b6c9aa7d1e2314817a392e00d5178da3af5652f7475f88868f418f76
+ARG HTTPX_SHA256_ARM64=fd7b123c1dfbc3d69f19f524e4eebcd6ec06b9a6cbd56813c76f11645197331e
+ARG NUCLEI_TEMPLATES_VERSION=v10.5.1
+ARG NUCLEI_TEMPLATES_COMMIT=79fb682760ab3d5b0e22afbb44709353cbebf023
+RUN set -eux; \
+    apt-get update; apt-get install -y --no-install-recommends unzip; rm -rf /var/lib/apt/lists/*; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) PD_ARCH=amd64; NUCLEI_SUM="$NUCLEI_SHA256_AMD64"; HTTPX_SUM="$HTTPX_SHA256_AMD64" ;; \
+      arm64) PD_ARCH=arm64; NUCLEI_SUM="$NUCLEI_SHA256_ARM64"; HTTPX_SUM="$HTTPX_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    fetch() { base="$1"; asset="$2"; want="$3"; name="$4"; \
+      rm -rf /tmp/t; mkdir -p /tmp/t/x; \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$base/$asset" -o "/tmp/t/$asset"; \
+      got="$(sha256sum "/tmp/t/$asset" | cut -d' ' -f1)"; \
+      [ "$want" = "$got" ] || { echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; }; \
+      unzip -q "/tmp/t/$asset" -d /tmp/t/x; \
+      find /tmp/t/x -type f -name "$name" -exec install -m 0755 {} /out/ \; ; \
+      [ -x "/out/$name" ] || { echo "$name not found in $asset" >&2; exit 1; }; \
+      rm -rf /tmp/t; }; \
+    gh="https://github.com"; \
+    fetch "$gh/projectdiscovery/nuclei/releases/download/$NUCLEI_VERSION" "nuclei_${NUCLEI_VERSION#v}_linux_${PD_ARCH}.zip" "$NUCLEI_SUM" nuclei; \
+    fetch "$gh/projectdiscovery/httpx/releases/download/$HTTPX_VERSION" "httpx_${HTTPX_VERSION#v}_linux_${PD_ARCH}.zip" "$HTTPX_SUM" httpx; \
+    git clone --quiet --depth 1 --branch "$NUCLEI_TEMPLATES_VERSION" https://github.com/projectdiscovery/nuclei-templates /opt/nuclei-templates; \
+    commit="$(git -C /opt/nuclei-templates rev-parse HEAD)"; \
+    [ "$commit" = "$NUCLEI_TEMPLATES_COMMIT" ] || { echo "nuclei-templates commit mismatch: want $NUCLEI_TEMPLATES_COMMIT got $commit" >&2; exit 1; }; \
+    rm -rf /opt/nuclei-templates/.git; \
+    count="$(find /opt/nuclei-templates -name '*.yaml' | wc -l)"; echo "baked nuclei templates: $count"; test "$count" -gt 10000
+# Extra recon/web scanners: subfinder + katana (ProjectDiscovery), dalfox (XSS),
+# and the sqlmap checkout (SQLi). Versions/checksums mirror the main Dockerfile so
+# the worker and panel stay in lockstep; all run in-sandbox through the recording proxy.
+ARG SUBFINDER_VERSION=v2.17.0
+ARG SUBFINDER_SHA256_AMD64=a39c3e5c7a26ef3c430915c4d6cbf7716a00f26769a75e9405aba796142eba37
+ARG SUBFINDER_SHA256_ARM64=24913d49dddc1d3a5e99a4a7580da5be980959b9415b96f52c4f7f4124392190
+ARG KATANA_VERSION=v1.8.0
+ARG KATANA_SHA256_AMD64=cb027ae99d0757061b70c07a15c7a80f62c5a535ab52c4a329f80c4b0a7309d2
+ARG KATANA_SHA256_ARM64=80e269210727a855511ffac8dfb01297b2344742acec71a35e8ba4a67a90f0f2
+ARG DALFOX_VERSION=v3.2.4
+ARG DALFOX_SHA256_AMD64=c11cfd2f8261973f0a2a2a1eba5a147ce77712a29acfa6343f9847fb8bb7eca2
+ARG DALFOX_SHA256_ARM64=fd56b0b7da2d06868cd73b504f41d21314629feffcd5bdc97718db1c9dd2fa70
+ARG SQLMAP_VERSION=1.9.9
+ARG SQLMAP_COMMIT=cceda39208b5aad478de2c3f731df4239d9881f6
+RUN set -eux; \
+    apt-get update; apt-get install -y --no-install-recommends unzip; rm -rf /var/lib/apt/lists/*; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) PD_ARCH=amd64; DALFOX_ARCH=x86_64; \
+             SUBFINDER_SUM="$SUBFINDER_SHA256_AMD64"; KATANA_SUM="$KATANA_SHA256_AMD64"; DALFOX_SUM="$DALFOX_SHA256_AMD64" ;; \
+      arm64) PD_ARCH=arm64; DALFOX_ARCH=aarch64; \
+             SUBFINDER_SUM="$SUBFINDER_SHA256_ARM64"; KATANA_SUM="$KATANA_SHA256_ARM64"; DALFOX_SUM="$DALFOX_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    fetch() { base="$1"; asset="$2"; want="$3"; name="$4"; \
+      rm -rf /tmp/s; mkdir -p /tmp/s/x; \
+      curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "$base/$asset" -o "/tmp/s/$asset"; \
+      got="$(sha256sum "/tmp/s/$asset" | cut -d' ' -f1)"; \
+      [ "$want" = "$got" ] || { echo "checksum mismatch for $asset: want $want got $got" >&2; exit 1; }; \
+      case "$asset" in *.zip) unzip -q "/tmp/s/$asset" -d /tmp/s/x ;; *) tar -xzf "/tmp/s/$asset" -C /tmp/s/x ;; esac; \
+      find /tmp/s/x -type f -name "$name" -exec install -m 0755 {} /out/ \; ; \
+      [ -x "/out/$name" ] || { echo "$name not found in $asset" >&2; exit 1; }; \
+      rm -rf /tmp/s; }; \
+    gh="https://github.com"; \
+    fetch "$gh/projectdiscovery/subfinder/releases/download/$SUBFINDER_VERSION" "subfinder_${SUBFINDER_VERSION#v}_linux_${PD_ARCH}.zip" "$SUBFINDER_SUM" subfinder; \
+    fetch "$gh/projectdiscovery/katana/releases/download/$KATANA_VERSION" "katana_${KATANA_VERSION#v}_linux_${PD_ARCH}.zip" "$KATANA_SUM" katana; \
+    fetch "$gh/hahwul/dalfox/releases/download/$DALFOX_VERSION" "dalfox-${DALFOX_VERSION}-linux-${DALFOX_ARCH}-musl.tar.gz" "$DALFOX_SUM" dalfox; \
+    git clone --quiet --depth 1 --branch "$SQLMAP_VERSION" https://github.com/sqlmapproject/sqlmap /opt/sqlmap; \
+    commit="$(git -C /opt/sqlmap rev-parse HEAD)"; \
+    [ "$commit" = "$SQLMAP_COMMIT" ] || { echo "sqlmap commit mismatch: want $SQLMAP_COMMIT got $commit" >&2; exit 1; }; \
+    rm -rf /opt/sqlmap/.git
+# Secret scanners: gitleaks + trufflehog as pinned release binaries (worker-only,
+# not mirrored in the main Dockerfile). amd64-only in this local build.
+ARG GITLEAKS_VERSION=v8.30.1
+ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG TRUFFLEHOG_VERSION=v3.100.1
+ARG TRUFFLEHOG_SHA256_AMD64=b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69
+RUN set -eux; \
+    if [ "${TARGETARCH:-amd64}" != "amd64" ]; then echo "worker secret scanners are amd64-only in this build" >&2; exit 1; fi; \
+    rm -rf /tmp/sec; mkdir -p /tmp/sec/x; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION#v}_linux_x64.tar.gz" -o /tmp/sec/gitleaks.tgz; \
+    echo "${GITLEAKS_SHA256_AMD64}  /tmp/sec/gitleaks.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/sec/gitleaks.tgz -C /tmp/sec/x; install -m 0755 /tmp/sec/x/gitleaks /out/gitleaks; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 "https://github.com/trufflesecurity/trufflehog/releases/download/${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION#v}_linux_amd64.tar.gz" -o /tmp/sec/th.tgz; \
+    echo "${TRUFFLEHOG_SHA256_AMD64}  /tmp/sec/th.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/sec/th.tgz -C /tmp/sec/x; install -m 0755 /tmp/sec/x/trufflehog /out/trufflehog; \
+    rm -rf /tmp/sec; \
+    /out/gitleaks version; /out/trufflehog --version 2>&1 | head -1 || true
 COPY go.mod go.sum ./
 COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
@@ -63,7 +154,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps tmux; \
+      ncat nmap openssh-client perl python3 procps tmux wget xxd gobuster; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
@@ -145,6 +236,62 @@ RUN chmod 0755 /usr/local/bin/ffuf
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
+# nuclei + httpx and the baked, pinned template set so the nuclei-scan skill runs
+# in-sandbox through the recording proxy. Templates are baked (no runtime github
+# fetch) and pointed to by NUCLEI_TEMPLATES_DIR below; nuclei inherits HTTP(S)_PROXY
+# and the CA from the worker env, so its traffic is captured and bindable as evidence.
+COPY --from=wrap-build /out/nuclei /usr/local/bin/nuclei
+COPY --from=wrap-build /out/httpx /usr/local/bin/httpx
+RUN chmod 0755 /usr/local/bin/nuclei /usr/local/bin/httpx
+COPY --from=wrap-build /opt/nuclei-templates /opt/nuclei-templates
+RUN chmod -R a+rX /opt/nuclei-templates
+
+# Extra recon/web scanners + sqlmap, mirroring the panel image, so the recon and
+# api-security skills run in-sandbox. sqlmap is a Python checkout: a wrapper pins
+# it to python3 (worker ships python3) regardless of the script's own shebang.
+COPY --from=wrap-build /out/subfinder /usr/local/bin/subfinder
+COPY --from=wrap-build /out/katana /usr/local/bin/katana
+COPY --from=wrap-build /out/dalfox /usr/local/bin/dalfox
+RUN chmod 0755 /usr/local/bin/subfinder /usr/local/bin/katana /usr/local/bin/dalfox
+COPY --from=wrap-build /opt/sqlmap /opt/sqlmap
+RUN chmod -R a+rX /opt/sqlmap; \
+    printf '#!/bin/sh\nexec python3 /opt/sqlmap/sqlmap.py "$@"\n' > /usr/local/bin/sqlmap; \
+    chmod 0755 /usr/local/bin/sqlmap
+
+# Secret scanners + JS analysis. gitleaks/trufflehog scan the workspace offline;
+# LinkFinder pulls endpoints out of JS, SecretFinder pulls secrets out of JS. The
+# Python tools use `requests`, which honors HTTP(S)_PROXY, so URL fetches route
+# through the recording proxy. pip stays installed for the bbot layer below.
+COPY --from=wrap-build /out/gitleaks /usr/local/bin/gitleaks
+COPY --from=wrap-build /out/trufflehog /usr/local/bin/trufflehog
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/gitleaks /usr/local/bin/trufflehog; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends python3-pip python3-venv; \
+    pip3 install --no-cache-dir --break-system-packages jsbeautifier requests lxml; \
+    git clone --quiet --depth 1 https://github.com/GerbenJavado/LinkFinder /opt/linkfinder; \
+    git clone --quiet --depth 1 https://github.com/m4ll0k/SecretFinder /opt/secretfinder; \
+    rm -rf /opt/linkfinder/.git /opt/secretfinder/.git; \
+    printf '#!/bin/sh\nexec python3 /opt/linkfinder/linkfinder.py "$@"\n' > /usr/local/bin/linkfinder; \
+    printf '#!/bin/sh\nexec python3 /opt/secretfinder/SecretFinder.py "$@"\n' > /usr/local/bin/secretfinder; \
+    chmod 0755 /usr/local/bin/linkfinder /usr/local/bin/secretfinder; \
+    chmod -R a+rX /opt/linkfinder /opt/secretfinder; \
+    gitleaks version; trufflehog --version 2>&1 | head -1 || true
+
+# bbot (OSINT recon) in an isolated pipx venv so its large dependency closure
+# cannot disturb the pinned frida client. Its own layer and last, so a bbot
+# resolution failure never invalidates the scanners above. NOTE: the worker is
+# DNS-less (egress is HTTP-proxy only), so bbot's DNS-dependent modules are
+# limited here; it is available for the modules that work over the proxy.
+RUN set -eux; \
+    pip3 install --no-cache-dir --break-system-packages pipx; \
+    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install bbot==3.1.0; \
+    apt-get purge -y --auto-remove python3-pip python3-venv; \
+    rm -rf /var/lib/apt/lists/* /root/.cache; \
+    chmod -R a+rX /opt/pipx; \
+    find / -xdev -perm /6000 -type f -exec chmod a-s {} +; \
+    bbot --version
+
 # Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
 COPY skills/ /app/skills/
 RUN chmod -R a+rX /app/skills
@@ -155,5 +302,7 @@ ENV HOME=/home/exec \
     LANG=C.UTF-8 \
     TERM=xterm \
     WORDLISTS_DIR=/opt/wordlists \
-    FFUF_WORDLISTS_DIR=/opt/wordlists
+    FFUF_WORDLISTS_DIR=/opt/wordlists \
+    NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
+    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true
 CMD ["sleep", "infinity"]

@@ -23,7 +23,8 @@ bench/scheduler.py
 bench/entrypoint_v2.sh
 bench/seed_v2.sh
 # operator-pulled upstream wordlists (wordlists/fetch-seclists.sh scratch space):
-# never bake into the image, the checkout already git-ignores them
+# keep raw cache out of the image; wordlists/upstream/*.txt (merged, deduped) IS
+# baked so the worker's ffuf/nuclei can use the medium-tier lists the skills
+# document at /opt/wordlists/upstream/ (local override 2026-12-17).
 wordlists/.cache
-wordlists/upstream
 wordlists/seclists

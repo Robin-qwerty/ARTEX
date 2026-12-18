@@ -32,12 +32,15 @@ gates there govern everything below.
 ### Never-by-default (permission only)
 `-update-templates` / `-ut` (clones github, blocked, moves the pinned set) ·
 `-dast` (active fuzzing) · `-headless` (needs a browser, loud) ·
-`-iserver` / enabling interactsh · `-proxy` to **replace** the recording proxy.
+`-iserver` / enabling interactsh. (`-proxy "$HTTPS_PROXY"` is **required**, not banned — it
+routes scans through the recording proxy; see §B. Only pointing `-proxy` at some *other*
+proxy would replace/bypass capture.)
 
 ## B. The safe profile, spelled out
 
 ```
 nuclei -l targets.txt \
+  -proxy "$HTTPS_PROXY" \
   -severity critical,high,medium \
   -etags dos,intrusive,fts,brute-force \
   -rl 50 -c 25 -bulk-size 25 \
@@ -45,6 +48,10 @@ nuclei -l targets.txt \
   -jsonl -o nuclei-out/baseline.jsonl
 ```
 
+- `-proxy "$HTTPS_PROXY"` — **required in the sandbox.** nuclei ignores the `HTTP(S)_PROXY`
+  env for scan traffic and would otherwise dial the target directly, which fails (`no address
+  found` / `network is unreachable`). The env value is the recording proxy, so this routes
+  through capture rather than bypassing it. Prepend it to **every** invocation below.
 - `-severity critical,high,medium` — skip the `info`/`low` noise unless you specifically want
   fingerprints (then run a separate quiet pass).
 - `-etags dos,intrusive,fts,brute-force` — the families most likely to disrupt a target or

@@ -40,14 +40,41 @@ discovery. nuclei tells you *where to look*; it does not confirm a vulnerability
    the egress allowlist blocks, so blind/OAST polling returns nothing *and* leaks the target
    host to an outside server. Enable OAST only with a self-hosted `-iserver` the program
    explicitly permits.
-5. **The recording proxy stays on.** nuclei inherits `HTTP_PROXY` / `HTTPS_PROXY` → the
-   recording proxy (`:8788`) and the CA from the worker environment, so every request and
-   response it sends is **traced and bindable as evidence**. Do **not** pass `-proxy` to
-   bypass it, unset the proxy env, or strip the CA. Uncaptured traffic cannot back a finding.
+5. **Route scan traffic through the recording proxy with `-proxy "$HTTPS_PROXY"`.**
+   nuclei does **not** honor the `HTTP_PROXY` / `HTTPS_PROXY` environment variables for its
+   scan requests — it only uses them for its own update checks. Left to itself it dials the
+   target **directly**, which in the sandbox fails (the worker has no direct egress and no
+   external DNS): you get `no address found for host` or `network is unreachable` and zero
+   requests. So you **must** pass the proxy explicitly:
+   `nuclei -proxy "$HTTPS_PROXY" ...` (equivalently `"$HTTP_PROXY"`). That value already
+   points at the recording proxy chain, so passing it **routes through capture** (the proxy
+   resolves the host and connects over the egress path) — it does **not** bypass it. The CA
+   is trusted via the worker env, so do not strip it. The only thing that bypasses capture is
+   pointing `-proxy` at some *other* proxy or unsetting the env var — don't do that.
+   Uncaptured traffic cannot back a finding.
 6. **Rate control.** Keep `-rl` (requests/second) within the program's limit; lower `-c`
    (template concurrency) and `-bulk-size` on sensitive targets. Split a big template set into
    smaller passes rather than one broad blast. Default `-rl` is 150 — too high for most
    programs; set it explicitly.
+7. **Scan budget — a pass must finish inside one tool call.** A worker Bash call is killed at
+   its `timeout_ms` (minutes, not hours). A pass that cannot complete in that window writes
+   **zero** ingestible output and the intent exhausts with nothing to show — the single most
+   common way a nuclei intent fails here. Cost ≈ (templates × hosts) ÷ rate, so keep each pass
+   small and finite:
+   - **One host per pass** (`-u https://host`), or a short list of **≤3** hosts you wrote.
+     **Never** point `-l` at the whole authorized scope — a dozen hosts × thousands of
+     templates through one rate-limited proxy cannot finish, and you get nothing. If you have
+     many in-scope hosts, run **one pass per host** (loop), each ingested separately.
+   - **Filter and fingerprint first.** Run `httpx` over the scope to keep only live hosts and
+     learn each one's tech, *then* scan each live host with a **targeted** set (`-tags <tech>`,
+     `-id`, or the `-as` automatic scan) — not the full critical/high/medium library (that is
+     thousands of templates and is what times out).
+   - **Launch long passes in the background and poll.** `run_in_background` the nuclei call,
+     return, and read `nuclei-out/<pass>.jsonl` on a **later turn**; never block one tool call
+     waiting on a long scan (you lose the worker slot and the partial output).
+   - **If a pass times out, halve the scope** (fewer hosts, fewer tags) — do **not** re-run it
+     unchanged. A rough ceiling of a few thousand template-requests per pass (≈ 1 host × a
+     focused tag set at `-rl 30–50`) completes comfortably.
 
 ---
 
@@ -60,16 +87,22 @@ Common tail for every run — a **relative** output path inside this intent's wo
 -jsonl -o nuclei-out/<pass>.jsonl -duc -ni -nc -stats
 ```
 
-Targets: `-u https://host` (single) or `-l targets.txt` (an in-scope list you wrote). Name
-each pass after the intent (`baseline`, `fingerprint`, `jira-cves`). When the program requires
+Targets: prefer `-u https://host` (a **single** host). `-l targets.txt` is only for a short
+list of **≤3** hosts you wrote — never the full scope (see hard gate 7); for many hosts, run
+one pass per host in a loop and ingest each separately. Name each pass after the intent and
+host (`baseline-donutpot`, `fingerprint-donut.market`). When the program requires
 identification, add `-H "User-Agent: <required>"` or the header it specifies.
 
 ### Recipes
 
+> **Every scan command below must include `-proxy "$HTTPS_PROXY"`** (omitted in the table for
+> brevity). Without it nuclei dials the target directly and fails in the sandbox — see hard
+> gate 5. The common tail is therefore: `-proxy "$HTTPS_PROXY" -duc -ni -nc -jsonl -o <file>`.
+
 | # | Purpose | Command (append the common tail) | Gate |
 |---|---|---|---|
 | 0 | Sanity | `nuclei -version && nuclei -tl -duc \| wc -l` (templates load from the baked dir) | — |
-| 1 | **Safe baseline** (CVEs + misconfig + exposures, med+) | `nuclei -l targets.txt -severity critical,high,medium -etags dos,intrusive,fts,brute-force -rl 50` | active-safe |
+| 1 | **Safe baseline** (CVEs + misconfig + exposures, med+) — **one host**, after httpx, run in background | `nuclei -u https://host -severity critical,high,medium -etags dos,intrusive,fts,brute-force -rl 50` | active-safe |
 | 2 | Tech fingerprint (quiet) | `nuclei -u https://host -tags tech,favicon,waf -severity info,low -rl 30` | active-safe |
 | 3 | One technology after fingerprint (e.g. Jira) | `nuclei -u https://host -tags jira -severity critical,high,medium -rl 40` | active-safe |
 | 4 | Exposed panels / files / configs | `nuclei -u https://host -tags exposure,config,backup,files -severity high,medium -rl 40` | active-safe |

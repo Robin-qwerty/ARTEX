@@ -121,9 +121,11 @@ BFLA, function level:
 | curl + jq | request replay and diffing | always available |
 | jwt_tool | JWT attack automation | pip-installable; verify before use |
 | ffuf, kiterunner | endpoint brute force | bundled lists at `/opt/wordlists/` in the image (`./wordlists/` locally): `common.txt` for content discovery, `api.txt` for API paths, `subdomains.txt` for vhost fuzz, `params.txt` for `?FUZZ=`; larger community tiers (`./wordlists/upstream/*.txt`) require an operator to run `wordlists/fetch-seclists.sh` (`--small`/`--medium`/`--full`) on the host beforehand — do not invoke `fetch-seclists.sh` from inside the container (`/opt/wordlists` is root-owned and not writable by uid 10001) |
+| sqlmap | SQL injection | bundled as `sqlmap` (wrapper → `/opt/sqlmap`). Start low and non-destructive: `sqlmap -u '<url-with-param>' --batch --level=1 --risk=1`. Writes under `$HOME` (writable); pass `--output-dir=/workspace` to keep artifacts with the task. **Honors the `HTTP(S)_PROXY` env** (the recording proxy), so it works as-is; `--proxy "$HTTPS_PROXY"` also works. |
+| dalfox | reflected / stored / DOM XSS | bundled as `dalfox` — **v3.2.4, a Rust rewrite with a NEW CLI; the v2 flags (`--skip-bav`, `--no-spinner`, `--worker`, `--silence`) are gone.** Correct form: `dalfox url 'https://host/path?param=1' --proxy "$HTTPS_PROXY"` (or `-u <URL>`; `-i file`/`pipe`/`raw-http`/`har` for other inputs). **You MUST pass `--proxy "$HTTPS_PROXY"`** — dalfox does **not** honor the env proxy and fails with `DNS resolution failed` in the sandbox without it (that value is the recording proxy, so traffic is still captured). For blind XSS it has built-in OOB/OAST (interactsh) flags — see `dalfox url --help`. DOM-XSS candidates need runtime confirmation (use the shared browser). |
 | Burp Autorize, AuthMatrix | two-session authorization diffing | only where a Burp instance exists |
 
-The upstream playbook also names Vespasian, Entropy, Escape DAST, FireTail, and api.sh; treat those as references until verified in this environment, and prefer the manual checklists over unverified tooling.
+subfinder and katana (passive crawl incl. Wayback/CommonCrawl via `katana -passive -pss waybackarchive,commoncrawl,alienvault`) are also bundled for surface discovery. The upstream playbook also names Vespasian, Entropy, Escape DAST, FireTail, and api.sh; treat those as references until verified in this environment, and prefer the manual checklists over unverified tooling.
 
 ## Completion self-check
 
