@@ -100,7 +100,7 @@ func (c *Compactor) maxTokens() int {
 // round, maintains the cold stamps synchronously, then (if a threshold is hit and
 // no compaction is running / cooling down) launches a background compaction that
 // outlives this planner round.
-func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore) {
+func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore, emit func(db.Activity)) {
 	if c == nil || c.prov == nil || ts == nil {
 		return
 	}
@@ -129,6 +129,14 @@ func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore)
 		// of one exploration share it, so the header is present, and llmrec can attribute
 		// this call's tokens back to that exploration (previously unrecordable).
 		bg = transcript.WithSessionID(bg, fmt.Sprintf("exp%d-compactor", ts.ID()))
+		pass := "minor"
+		if needMajor {
+			pass = "major"
+		}
+		if emit != nil {
+			emit(db.Activity{Worker: "planner", Kind: "compaction",
+				Summary: fmt.Sprintf("🗜 Compacting exploration graph (%s pass): %d uncompressed cold node(s), %d active digest(s)", pass, uncompressed, activeDigests)})
+		}
 		var complete bool
 		if needMajor {
 			complete = c.major(bg, ts)
@@ -136,6 +144,14 @@ func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore)
 			complete = c.minor(bg, ts)
 		}
 		c.noteRun(ts.ID(), complete, !threshold)
+		if emit != nil {
+			status := "incomplete (continues next round)"
+			if complete {
+				status = "complete"
+			}
+			emit(db.Activity{Worker: "planner", Kind: "compaction",
+				Summary: fmt.Sprintf("🗜 Compaction %s pass %s", pass, status)})
+		}
 	}()
 	_ = round
 }

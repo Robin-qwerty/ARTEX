@@ -106,7 +106,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if budgetRound.Meter != nil {
 		defer budgetRound.Meter.Finish()
 	}
-	p.compactor.OnPlannerRound(ctx, ts)
+	p.compactor.OnPlannerRound(ctx, ts, emit)
 	if taskClockFrom(ctx).Final || budgetRound.WrapUp {
 		return p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
 	}

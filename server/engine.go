@@ -881,6 +881,46 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 	return r
 }
 
+// ackMainTriggers posts a visible acknowledgement into the main-agent chat segment
+// for each trigger the operator raised through it (a hint typed in the main chat,
+// or a goal set via it), so the operator sees the planner received and acted on the
+// message — the reverse half of the main↔planner channel. processed=false means the
+// round was deferred (quiet mode) and the planner will incorporate it next round.
+// The row is attributed to the mainagent lane (worker='mainagent' + current segment)
+// because that is what the main-chat activity filter selects.
+func (e *Engine) ackMainTriggers(t *Task, triggers []agent.TriggerEvent, processed bool) {
+	var msgs []string
+	for _, ev := range triggers {
+		if !agent.TriggerIsFromMain(ev) {
+			continue
+		}
+		switch ev.Kind {
+		case "hint":
+			msgs = append(msgs, "hint — "+strings.Join(ev.Hints, "; "))
+		case "goal":
+			msgs = append(msgs, "goal — "+strings.Join(ev.Goals, "; "))
+		}
+	}
+	if len(msgs) == 0 {
+		return
+	}
+	seg, err := t.Store.CurrentMainSeg()
+	if err != nil {
+		return
+	}
+	segPtr := &seg
+	verb := "received your message (will incorporate it on the next planning round)"
+	if processed {
+		verb = "read and planned on your message"
+	}
+	e.emitActivity(t, db.Activity{
+		Worker:  "mainagent",
+		Kind:    "message",
+		MainSeg: segPtr,
+		Summary: "📨 Planner " + verb + ": " + strings.Join(msgs, " | "),
+	})
+}
+
 // appendActivity persists one activity row, retrying briefly on write failure.
 // Concurrent planner + worker inserts into the same exploration's activity log
 // occasionally fail; a couple of quick retries recover most. Crucially, every
@@ -1204,9 +1244,22 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// they do not accumulate and let the heartbeat supervise; the next edge
 		// after a goal opens or closes, or once the frontier drains and all
 		// workers are idle, plans for real.
-		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) && t.drainTriggersIfNoOOB() {
-			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
-			return
+		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) {
+			pend := t.peekTriggers()
+			if t.drainTriggersIfNoOOB() {
+				// Surface the deferral so a worker-finish / main-agent hint is
+				// visibly acknowledged even though the round is skipped — the
+				// planner will incorporate it at the next heartbeat or drain.
+				if label := agent.TriggerLabel(pend); label != "" {
+					e.emitActivity(t, db.Activity{Worker: "planner", Kind: "note",
+						Summary: "Edge round deferred (work in flight, goals unchanged) — queued: " + label + ". Will plan at the next heartbeat or once the frontier drains."})
+					e.ackMainTriggers(t, pend, false)
+				}
+				log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
+				return
+			}
+			// An OOB callback is queued → do not skip; fall through to a real
+			// round with the triggers left intact.
 		}
 		if !e.beginTaskOperation(t.ID) {
 			return
@@ -1220,18 +1273,25 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			return
 		}
 		log.Printf("[planner] task %s planning… (trigger: %s)", t.ID, src)
-		// round marker: each Plan() is one planner round; emit a boundary so the
-		// UI can separate rounds in the transcript (kind='round').
-		e.emitActivity(t, db.Activity{Worker: "planner", Kind: "round",
-			Summary: fmt.Sprintf("Planning round %d", e.nextPlannerRound(t.ID))})
 		// what fired this round (worker done / finding; may be several — debounce
-		// coalesces a burst; empty for time/heartbeat wakes).
+		// coalesces a burst; empty for time/heartbeat wakes). Drained BEFORE the
+		// round marker so the marker can name what woke the planner.
 		triggers := t.drainTriggers()
 		if src == "recovery" {
 			if state, err := t.Store.PlanningProgress(ectx); err == nil && state.State == "stalled" {
 				triggers = append(triggers, agent.TriggerEvent{Kind: "planning_recovery", Detail: state.Reason})
 			}
 		}
+		// round marker: each Plan() is one planner round; emit a boundary so the
+		// UI can separate rounds in the transcript (kind='round'). Label it with
+		// what woke the planner so its history shows why the round ran.
+		roundSummary := fmt.Sprintf("Planning round %d", e.nextPlannerRound(t.ID))
+		if label := agent.TriggerLabel(triggers); label != "" {
+			roundSummary += " — woken by: " + label
+		} else if src == "heartbeat" {
+			roundSummary += " — periodic heartbeat"
+		}
+		e.emitActivity(t, db.Activity{Worker: "planner", Kind: "round", Summary: roundSummary})
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), ledger, false), t.ID)
 		resets := t.planResets.Load()
@@ -1263,6 +1323,12 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			e.cancelExec(t.ID, agent.AbortGoalMet)
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
+		}
+		// Reverse ack (main↔planner): if the operator sent a hint/goal through the
+		// main-agent chat this round, post a visible "planner read it" row back into
+		// the main transcript, so the main agent / operator get confirmation.
+		if err == nil && ectx.Err() == nil {
+			e.ackMainTriggers(t, triggers, true)
 		}
 		// Record the post-round open-goal fingerprint for quiet-mode (#79):
 		// goals opened or closed by this round change it, so a later edge can

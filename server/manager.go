@@ -2559,6 +2559,18 @@ func (t *Task) drainTriggers() []agent.TriggerEvent {
 	return ev
 }
 
+// peekTriggers returns a copy of the pending trigger events WITHOUT clearing them,
+// so a quiet-mode edge skip can emit a visible "deferred" acknowledgement naming
+// what is queued before draining it.
+func (t *Task) peekTriggers() []agent.TriggerEvent {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	if len(t.pendingTriggers) == 0 {
+		return nil
+	}
+	return append([]agent.TriggerEvent(nil), t.pendingTriggers...)
+}
+
 // ExtendTaskTimeout adds addSeconds to the task's timeout budget and updates its
 // live lifecycle deadline. Returns (newTimeoutSeconds, deadlineUnix, err).
 func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, error) {

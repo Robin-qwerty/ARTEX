@@ -268,6 +268,82 @@ func hintAuthor(origin string) string {
 	}
 }
 
+// hintSource is the short UI label for a hint's writer, used in the activity
+// transcript (TriggerLabel). Distinct from hintAuthor, which writes the longer
+// prose the planner prompt consumes.
+func hintSource(origin string) string {
+	switch origin {
+	case operatorHintOrigin: // "human" — typed in the main-agent chat
+		return "main agent"
+	case "orchestrator":
+		return "orchestrator"
+	case WorldModelHintOrigin:
+		return "world model"
+	case "":
+		return "unknown source"
+	default:
+		return origin
+	}
+}
+
+// TriggerLabel renders a short, one-line human-readable summary of what woke a
+// planning round, for the activity transcript. This is NOT the planner prompt —
+// renderTriggers builds that. Empty for a pure time/heartbeat wake (no triggers).
+func TriggerLabel(evs []TriggerEvent) string {
+	if len(evs) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(evs))
+	for _, ev := range evs {
+		switch ev.Kind {
+		case "goal":
+			if len(ev.Goals) == 1 {
+				parts = append(parts, "goal added via main agent")
+			} else {
+				parts = append(parts, fmt.Sprintf("%d goals added via main agent", len(ev.Goals)))
+			}
+		case "hint":
+			if len(ev.Hints) == 1 {
+				parts = append(parts, "hint from "+hintSource(ev.HintOrigin))
+			} else {
+				parts = append(parts, fmt.Sprintf("%d hints from %s", len(ev.Hints), hintSource(ev.HintOrigin)))
+			}
+		case "goal_deleted":
+			parts = append(parts, "goal deleted via main agent")
+		case "goal_edited":
+			parts = append(parts, "goal edited via main agent")
+		case "goal_waived":
+			parts = append(parts, "goal signed off by operator")
+		case "finding":
+			parts = append(parts, fmt.Sprintf("finding from worker intent #%d", ev.IntentID))
+		case "oob_callback":
+			parts = append(parts, "out-of-band DNSLog callback")
+		case "cancelled":
+			parts = append(parts, fmt.Sprintf("intent #%d cancelled", ev.IntentID))
+		case "planning_recovery":
+			parts = append(parts, "planning recovery")
+		default: // "done"
+			parts = append(parts, fmt.Sprintf("worker intent #%d finished", ev.IntentID))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// TriggerIsFromMain reports whether a trigger represents a message the human sent
+// through the main-agent chat (a hint typed there, or a goal set via it), so the
+// engine can post a visible acknowledgement back into the main-agent transcript.
+// Overview-UI goal edits/waivers and agent/orchestrator hints are not "from main".
+func TriggerIsFromMain(ev TriggerEvent) bool {
+	switch ev.Kind {
+	case "goal":
+		return true
+	case "hint":
+		return ev.HintOrigin == operatorHintOrigin
+	default:
+		return false
+	}
+}
+
 // renderTriggers spells out the change(s) that fired this round: for a finished
 // worker — which intent + its output conclusion; for a finding — which intent +
 // what was found. Empty for time/heartbeat wakes. Reads the store through look
