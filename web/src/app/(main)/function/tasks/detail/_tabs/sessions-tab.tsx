@@ -1345,6 +1345,21 @@ export function SessionsTab({
   React.useLayoutEffect(() => {
     syncBottom();
   }, [activity, syncBottom]);
+  // first load of a freshly opened session → FORCE the view to the bottom once the
+  // real history has arrived, and re-assert across the async content growth that
+  // follows (markdown, code highlighting, images). The open-time resetToBottom above
+  // runs before the history page is fetched/rendered, and the sticky pin can be
+  // knocked loose by a reflow mid-load — which left the transcript stranded halfway.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a forced bottom is intended on session open and on its first load.
+  React.useLayoutEffect(() => {
+    if (approvalFocus.state || !activeState?.loaded) return;
+    resetToBottom();
+    // Re-assert after the browser paints the async-rendered content of this page.
+    const timers = [120, 400].map((d) => setTimeout(() => resetToBottom(), d));
+    return () => {
+      for (const id of timers) clearTimeout(id);
+    };
+  }, [activeId, activeState?.loaded, approvalFocus.state, resetToBottom]);
 
   function stop() {
     if (stopping) return;
